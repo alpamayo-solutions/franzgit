@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -33,8 +34,10 @@ type RepoStats struct {
 }
 
 var (
-	verbose bool
-	rootDir string
+	verbose      bool
+	rootDir      string
+	azureOrg     string
+	azureProject string
 )
 
 var rootCmd = &cobra.Command{
@@ -67,12 +70,32 @@ var updateRequirementsCmd = &cobra.Command{
 	Run:   runUpdateRequirements,
 }
 
+var checkPRsCmd = &cobra.Command{
+	Use:   "check-prs <target-branch>",
+	Short: "List Azure DevOps PRs targeting a branch",
+	Args:  cobra.ExactArgs(1),
+	Run:   runCheckPRs,
+}
+
+var cloneDevOpsProjectCmd = &cobra.Command{
+	Use:   "clone-devops-project <path>",
+	Short: "Clone all repos in an Azure DevOps project",
+	Args:  cobra.ExactArgs(1),
+	Run:   runCloneDevOpsProject,
+}
+
 func init() {
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose output")
 
 	rootCmd.AddCommand(pullCmd)
 	rootCmd.AddCommand(statusCmd)
 	rootCmd.AddCommand(updateRequirementsCmd)
+	checkPRsCmd.Flags().StringVar(&azureOrg, "org", "alpamayo-solutions", "Azure DevOps organization")
+	checkPRsCmd.Flags().StringVar(&azureProject, "project", "composable-edge-node", "Azure DevOps project")
+	rootCmd.AddCommand(checkPRsCmd)
+	cloneDevOpsProjectCmd.Flags().StringVar(&azureOrg, "org", "alpamayo-solutions", "Azure DevOps organization")
+	cloneDevOpsProjectCmd.Flags().StringVar(&azureProject, "project", "composable-edge-node", "Azure DevOps project")
+	rootCmd.AddCommand(cloneDevOpsProjectCmd)
 }
 
 func main() {
@@ -494,4 +517,205 @@ func getArg(args []string, index int) string {
 		return args[index]
 	}
 	return ""
+}
+
+func runCheckPRs(cmd *cobra.Command, args []string) {
+	targetBranch := args[0]
+	orgURL := fmt.Sprintf("https://dev.azure.com/%s", azureOrg)
+
+	if verbose {
+		fmt.Println("[INFO] Checking Azure CLI login status")
+	}
+	accountCmd := exec.Command("az", "account", "show")
+	if err := accountCmd.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "You are not logged in to Azure CLI. Please run 'az login' first.")
+		os.Exit(1)
+	}
+
+	reposHelp := exec.Command("az", "repos", "--help")
+	if err := reposHelp.Run(); err != nil {
+		installExt := exec.Command("az", "extension", "add", "--name", "azure-devops")
+		if err := installExt.Run(); err != nil {
+			fmt.Fprintln(os.Stderr, "Failed to install Azure DevOps extension. Install with 'az extension add --name azure-devops'")
+			os.Exit(1)
+		}
+	}
+
+	if verbose {
+		fmt.Printf("[INFO] Retrieving repositories in %s/%s...\n", azureOrg, azureProject)
+	} else {
+		fmt.Printf("🔍 Scanning repositories for PRs targeting '%s'...\n", targetBranch)
+	}
+
+	listCmd := exec.Command("az", "repos", "list", "--org", orgURL, "--project", azureProject, "-o", "json")
+	reposJSON, err := listCmd.Output()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "❌ Failed to list repositories")
+		os.Exit(1)
+	}
+
+	type repoItem struct {
+		Name string `json:"name"`
+		ID   string `json:"id"`
+	}
+	var reposList []repoItem
+	if err := json.Unmarshal(reposJSON, &reposList); err != nil {
+		fmt.Fprintln(os.Stderr, "❌ Failed to parse repositories JSON")
+		os.Exit(1)
+	}
+
+	type prItem struct {
+		PullRequestID int    `json:"pullRequestId"`
+		Title         string `json:"title"`
+		SourceRefName string `json:"sourceRefName"`
+		CreatedBy     struct {
+			DisplayName string `json:"displayName"`
+		} `json:"createdBy"`
+		Status      string `json:"status"`
+		MergeStatus string `json:"mergeStatus"`
+	}
+
+	var allPRs [][]string
+	var mergeableCount int
+	var conflictedCount int
+	var otherCount int
+	activeRepos := 0
+
+	for i, r := range reposList {
+		if strings.HasPrefix(r.Name, "ARCHIVED_") {
+			if verbose {
+				fmt.Printf("[INFO] Skipping archived repository: %s\n", r.Name)
+			}
+			continue
+		}
+		activeRepos++
+		if verbose {
+			fmt.Printf("[INFO] Checking repository: %s\n", r.Name)
+		} else {
+			fmt.Printf("\r🔄 Processing (%d/%d): %s", i+1, len(reposList), r.Name)
+		}
+
+		prCmd := exec.Command(
+			"az", "repos", "pr", "list",
+			"--org", orgURL,
+			"--project", azureProject,
+			"--repository", r.ID,
+			"--target-branch", fmt.Sprintf("refs/heads/%s", targetBranch),
+			"--status", "active",
+			"-o", "json",
+		)
+		prsJSON, _ := prCmd.Output()
+		var prs []prItem
+		if len(prsJSON) == 0 {
+			continue
+		}
+		if err := json.Unmarshal(prsJSON, &prs); err != nil {
+			continue
+		}
+		if len(prs) == 0 {
+			continue
+		}
+		for _, p := range prs {
+			prID := strconv.Itoa(p.PullRequestID)
+			src := strings.ReplaceAll(p.SourceRefName, "refs/heads/", "")
+			statusText := "⏳ Unknown"
+			if strings.Contains(strings.ToLower(p.MergeStatus), "conflict") {
+				statusText = "❌ Conflicts"
+				conflictedCount++
+			} else if p.MergeStatus == "succeeded" {
+				statusText = "✅ Ready"
+				mergeableCount++
+			} else if p.MergeStatus != "" {
+				statusText = "⏳ " + p.MergeStatus
+				otherCount++
+			} else {
+				otherCount++
+			}
+			allPRs = append(allPRs, []string{r.Name, prID, p.Title, src, statusText})
+		}
+	}
+
+	if !verbose {
+		fmt.Printf("\r%s\r", strings.Repeat(" ", 100))
+	}
+
+	fmt.Printf("📊 PR Summary for target branch '%s':\n", targetBranch)
+	fmt.Printf("   Found %d open PRs across %d active repositories\n", len(allPRs), activeRepos)
+	fmt.Println()
+	if len(allPRs) > 0 {
+		fmt.Printf("%-25s | %-5s | %-50s | %-30s | %s\n", "Repository", "PR #", "Title", "Source Branch", "Status")
+		fmt.Println(strings.Repeat("=", 130))
+		for _, row := range allPRs {
+			title := row[2]
+			if len(title) > 50 {
+				title = title[:47] + "..."
+			}
+			fmt.Printf("%-25s | %-5s | %-50s | %-30s | %s\n", row[0], row[1], title, row[3], row[4])
+		}
+		fmt.Println()
+		fmt.Printf("✅ Ready to merge: %d\n", mergeableCount)
+		fmt.Printf("⚠️ Has conflicts: %d\n", conflictedCount)
+		fmt.Printf("⏳ Other status: %d\n", otherCount)
+		fmt.Println()
+	} else {
+		fmt.Printf("ℹ️ No open PRs found targeting '%s'\n", targetBranch)
+	}
+}
+
+func runCloneDevOpsProject(cmd *cobra.Command, args []string) {
+	newFolder := args[0]
+	if _, err := os.Stat(newFolder); err == nil {
+		fmt.Printf("❌ Directory '%s' already exists. Aborting.\n", newFolder)
+		os.Exit(1)
+	}
+	if err := os.MkdirAll(newFolder, 0o755); err != nil {
+		fmt.Printf("❌ Failed to create directory '%s'\n", newFolder)
+		os.Exit(1)
+	}
+
+	if verbose {
+		fmt.Printf("[INFO] Retrieving repositories in %s/%s...\n", azureOrg, azureProject)
+	} else {
+		fmt.Println("🔍 Scanning repositories...")
+	}
+
+	orgURL := fmt.Sprintf("https://dev.azure.com/%s", azureOrg)
+	listCmd := exec.Command("az", "repos", "list", "--org", orgURL, "--project", azureProject, "-o", "json")
+	reposJSON, err := listCmd.Output()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "❌ Failed to list repositories")
+		os.Exit(1)
+	}
+	type repoItem2 struct {
+		Name string `json:"name"`
+	}
+	var repos []repoItem2
+	if err := json.Unmarshal(reposJSON, &repos); err != nil {
+		fmt.Fprintln(os.Stderr, "❌ Failed to parse repositories JSON")
+		os.Exit(1)
+	}
+
+	for i, r := range repos {
+		if strings.HasPrefix(r.Name, "ARCHIVED_") {
+			if verbose {
+				fmt.Printf("[INFO] Skipping archived repository: %s\n", r.Name)
+			}
+			continue
+		}
+		if verbose {
+			fmt.Printf("[INFO] Cloning repository: %s\n", r.Name)
+		} else {
+			fmt.Printf("\r🔄 Cloning: %s", r.Name)
+			if i == len(repos)-1 {
+				fmt.Println()
+			}
+		}
+		repoURL := fmt.Sprintf("git@ssh.dev.azure.com:v3/%s/%s/%s", azureOrg, azureProject, r.Name)
+		cloneCmd := exec.Command("git", "clone", repoURL, filepath.Join(newFolder, r.Name))
+		if err := cloneCmd.Run(); err != nil {
+			fmt.Printf("\r❌ Failed to clone %s\n", r.Name)
+			continue
+		}
+	}
+	fmt.Println("✅ All repositories processed.")
 }

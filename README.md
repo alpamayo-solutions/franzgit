@@ -121,6 +121,9 @@ Add the `-v` or `--verbose` flag for detailed output:
 franzgit status -v
 franzgit pull -v
 franzgit update -v
+
+franzgit check-prs main --org alpamayo-solutions --project composable-edge-node
+franzgit clone-devops-project /path/to/new/folder --org alpamayo-solutions --project composable-edge-node
 ```
 
 ### Help
@@ -159,6 +162,22 @@ Pulls the latest changes from all Git repositories. Skips archived repositories 
 ### Update Command
 
 Commits and pushes changes to `requirements.txt` files in all repositories that have them. Skips repositories without `requirements.txt` files.
+
+### Check PRs Command
+
+Lists Azure DevOps pull requests targeting a specific branch across all repositories in a project.
+
+```bash
+franzgit check-prs <target-branch> [--org <org>] [--project <project>] [-v]
+```
+
+### Clone DevOps Project Command
+
+Clones all repositories from an Azure DevOps project into a new folder, skipping archived repositories.
+
+```bash
+franzgit clone-devops-project <path> [--org <org>] [--project <project>] [-v]
+```
 
 ## Configuration
 
