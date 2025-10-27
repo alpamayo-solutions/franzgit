@@ -19,7 +19,7 @@ Install franzgit directly from GitHub with a single command:
 
 ```bash
 # Install latest release
-curl -fsSL https://raw.githubusercontent.com/till/franzgit/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/alpamayo-solutions/franzgit/main/install.sh | bash
 ```
 
 This script will:
@@ -30,7 +30,7 @@ This script will:
 
 ### Option 2: Download Pre-built Binaries
 
-Download the latest release for your platform from [GitHub Releases](https://github.com/till/franzgit/releases):
+Download the latest release for your platform from [GitHub Releases](https://github.com/alpamayo-solutions/franzgit/releases):
 
 - **Linux (x64)**: `franzgit-linux-amd64`
 - **macOS (Intel)**: `franzgit-darwin-amd64`
@@ -53,7 +53,7 @@ sudo mv franzgit-darwin-arm64 /usr/local/bin/franzgit
 
 ```bash
 # Clone the repository
-git clone https://github.com/till/franzgit.git
+git clone https://github.com/alpamayo-solutions/franzgit.git
 cd franzgit
 
 # Make the build script executable
@@ -70,7 +70,7 @@ sudo cp franzgit /usr/local/bin/
 
 ```bash
 # Install from source (requires Go)
-brew install --build-from-source till/franzgit/franzgit
+brew install --build-from-source alpamayo-solutions/franzgit/franzgit
 ```
 
 ## Usage

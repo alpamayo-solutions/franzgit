@@ -12,7 +12,7 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 # Configuration
-REPO_URL="https://github.com/till/franzgit"
+REPO_URL="https://github.com/alpamayo-solutions/franzgit"
 BINARY_NAME="franzgit"
 INSTALL_DIR="/usr/local/bin"
 
@@ -39,9 +39,9 @@ detect_platform() {
 get_latest_version() {
     local version
     if command -v curl &> /dev/null; then
-        version=$(curl -s "https://api.github.com/repos/till/franzgit/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+        version=$(curl -s "https://api.github.com/repos/alpamayo-solutions/franzgit/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
     elif command -v wget &> /dev/null; then
-        version=$(wget -qO- "https://api.github.com/repos/till/franzgit/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+        version=$(wget -qO- "https://api.github.com/repos/alpamayo-solutions/franzgit/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
     else
         echo -e "${RED}❌ Neither curl nor wget found. Please install one of them.${NC}"
         exit 1
@@ -59,7 +59,7 @@ get_latest_version() {
 install_binary() {
     local platform="$1"
     local version="$2"
-    local download_url="https://github.com/till/franzgit/releases/download/${version}/franzgit-${platform}"
+    local download_url="https://github.com/alpamayo-solutions/franzgit/releases/download/${version}/franzgit-${platform}"
     
     echo -e "${BLUE}🚀 Installing franzgit ${version} for ${platform}...${NC}"
     

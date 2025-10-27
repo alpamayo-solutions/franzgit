@@ -1,7 +1,7 @@
 class Franzgit < Formula
   desc "A comprehensive Git repository management tool"
-  homepage "https://github.com/till/franzgit"
-  url "https://github.com/till/franzgit/archive/v1.0.0.tar.gz"
+  homepage "https://github.com/alpamayo-solutions/franzgit"
+  url "https://github.com/alpamayo-solutions/franzgit/archive/v1.0.0.tar.gz"
   sha256 "PLACEHOLDER_SHA256"
   license "MIT"
 
