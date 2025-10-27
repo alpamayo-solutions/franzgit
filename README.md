@@ -73,6 +73,26 @@ sudo cp franzgit /usr/local/bin/
 brew install --build-from-source alpamayo-solutions/franzgit/franzgit
 ```
 
+## Uninstallation
+
+To remove franzgit from your system:
+
+```bash
+# Uninstall franzgit
+curl -fsSL https://raw.githubusercontent.com/alpamayo-solutions/franzgit/main/uninstall.sh | bash
+```
+
+Or if you have the repository locally:
+
+```bash
+./uninstall.sh
+```
+
+The uninstall script will:
+- Find and remove the franzgit binary
+- Check for any remaining franzgit files in common locations
+- Provide instructions for manual cleanup if needed
+
 ## Usage
 
 ### Basic Commands
