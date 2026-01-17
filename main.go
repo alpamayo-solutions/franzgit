@@ -34,10 +34,11 @@ type RepoStats struct {
 }
 
 var (
-	verbose      bool
-	rootDir      string
-	azureOrg     string
-	azureProject string
+	verbose       bool
+	rootDir       string
+	azureOrg      string
+	azureProject  string
+	createBranch  bool
 )
 
 var rootCmd = &cobra.Command{
@@ -84,6 +85,28 @@ var cloneDevOpsProjectCmd = &cobra.Command{
 	Run:   runCloneDevOpsProject,
 }
 
+var checkoutCmd = &cobra.Command{
+	Use:   "checkout <branch> [repo1 repo2 ...]",
+	Short: "Checkout branch across multiple repositories",
+	Long:  "Checkout a branch across all or specified repositories. Use -b to create a new branch.",
+	Args:  cobra.MinimumNArgs(1),
+	Run:   runCheckout,
+}
+
+var stashCmd = &cobra.Command{
+	Use:   "stash [repo1 repo2 ...]",
+	Short: "Stash changes across repositories",
+	Long:  "Stash uncommitted changes in all or specified repositories.",
+	Run:   runStash,
+}
+
+var unstashCmd = &cobra.Command{
+	Use:   "unstash [repo1 repo2 ...]",
+	Short: "Pop stash across repositories",
+	Long:  "Pop stashed changes in all or specified repositories.",
+	Run:   runUnstash,
+}
+
 func init() {
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose output")
 
@@ -96,6 +119,10 @@ func init() {
 	cloneDevOpsProjectCmd.Flags().StringVar(&azureOrg, "org", "alpamayo-solutions", "Azure DevOps organization")
 	cloneDevOpsProjectCmd.Flags().StringVar(&azureProject, "project", "composable-edge-node", "Azure DevOps project")
 	rootCmd.AddCommand(cloneDevOpsProjectCmd)
+	checkoutCmd.Flags().BoolVarP(&createBranch, "branch", "b", false, "Create a new branch")
+	rootCmd.AddCommand(checkoutCmd)
+	rootCmd.AddCommand(stashCmd)
+	rootCmd.AddCommand(unstashCmd)
 }
 
 func main() {
@@ -718,4 +745,309 @@ func runCloneDevOpsProject(cmd *cobra.Command, args []string) {
 		}
 	}
 	fmt.Println("✅ All repositories processed.")
+}
+
+// getRepoNames returns a list of repository names from the rootDir
+func getRepoNames(rootDir string) ([]string, error) {
+	var repoNames []string
+	entries, err := os.ReadDir(rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read directory: %v", err)
+	}
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		repoName := entry.Name()
+		repoPath := filepath.Join(rootDir, repoName)
+
+		if isArchivedRepo(repoName) {
+			continue
+		}
+		if !isGitRepo(repoPath) {
+			continue
+		}
+		repoNames = append(repoNames, repoName)
+	}
+	return repoNames, nil
+}
+
+// filterRepos returns repos that match the specified names, or all repos if no names specified
+func filterRepos(allRepos []string, specifiedRepos []string) []string {
+	if len(specifiedRepos) == 0 {
+		return allRepos
+	}
+
+	specifiedSet := make(map[string]bool)
+	for _, r := range specifiedRepos {
+		specifiedSet[r] = true
+	}
+
+	var result []string
+	for _, r := range allRepos {
+		if specifiedSet[r] {
+			result = append(result, r)
+		}
+	}
+	return result
+}
+
+// branchExists checks if a branch exists in the repo
+func branchExists(repoPath, branchName string) bool {
+	cmd := exec.Command("git", "show-ref", "--verify", "--quiet", fmt.Sprintf("refs/heads/%s", branchName))
+	cmd.Dir = repoPath
+	return cmd.Run() == nil
+}
+
+func runCheckout(cmd *cobra.Command, args []string) {
+	branchName := args[0]
+	specifiedRepos := args[1:]
+
+	var err error
+	rootDir, err = getRootDir("")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ Failed to determine root directory: %v\n", err)
+		os.Exit(1)
+	}
+
+	allRepos, err := getRepoNames(rootDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ Failed to scan repositories: %v\n", err)
+		os.Exit(1)
+	}
+
+	targetRepos := filterRepos(allRepos, specifiedRepos)
+	if len(targetRepos) == 0 {
+		fmt.Fprintln(os.Stderr, "❌ No matching repositories found")
+		os.Exit(1)
+	}
+
+	// Pre-flight check: ensure no repos have uncommitted changes
+	fmt.Println("🔍 Checking for uncommitted changes...")
+	var dirtyRepos []string
+	for _, repoName := range targetRepos {
+		repoPath := filepath.Join(rootDir, repoName)
+		hasChanges, err := hasLocalChanges(repoPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "❌ Failed to check status for %s: %v\n", repoName, err)
+			os.Exit(1)
+		}
+		if hasChanges {
+			dirtyRepos = append(dirtyRepos, repoName)
+		}
+	}
+
+	if len(dirtyRepos) > 0 {
+		fmt.Fprintln(os.Stderr, "❌ Cannot checkout: the following repositories have uncommitted changes:")
+		for _, r := range dirtyRepos {
+			fmt.Fprintf(os.Stderr, "   - %s\n", r)
+		}
+		fmt.Fprintln(os.Stderr, "\nPlease commit or stash your changes first. You can use 'franzgit stash' to stash all changes.")
+		os.Exit(1)
+	}
+
+	// Perform checkout
+	successCount := 0
+	skipCount := 0
+	failCount := 0
+
+	for _, repoName := range targetRepos {
+		repoPath := filepath.Join(rootDir, repoName)
+
+		if verbose {
+			fmt.Printf("[INFO] Checking out %s in %s\n", branchName, repoName)
+		} else {
+			fmt.Printf("\r🔄 Checkout: %s%s", repoName, strings.Repeat(" ", 50))
+		}
+
+		var gitCmd *exec.Cmd
+		if createBranch {
+			// Check if branch already exists
+			if branchExists(repoPath, branchName) {
+				fmt.Printf("\r⚠️  Branch '%s' already exists in %s, checking out existing branch\n", branchName, repoName)
+				gitCmd = exec.Command("git", "checkout", branchName)
+				skipCount++
+			} else {
+				gitCmd = exec.Command("git", "checkout", "-b", branchName)
+			}
+		} else {
+			gitCmd = exec.Command("git", "checkout", branchName)
+		}
+		gitCmd.Dir = repoPath
+
+		output, err := gitCmd.CombinedOutput()
+		if err != nil {
+			if verbose {
+				fmt.Printf("[ERROR] Failed to checkout in %s: %v\n%s\n", repoName, err, string(output))
+			} else {
+				fmt.Printf("\r❌ Failed to checkout in %s: %s\n", repoName, strings.TrimSpace(string(output)))
+			}
+			failCount++
+		} else {
+			successCount++
+		}
+	}
+
+	fmt.Printf("\r%s\r", strings.Repeat(" ", 100))
+	fmt.Printf("✅ Checked out '%s' in %d repositories", branchName, successCount)
+	if skipCount > 0 {
+		fmt.Printf(", %d already had branch", skipCount)
+	}
+	if failCount > 0 {
+		fmt.Printf(", %d failed", failCount)
+	}
+	fmt.Println()
+}
+
+func runStash(cmd *cobra.Command, args []string) {
+	specifiedRepos := args
+
+	var err error
+	rootDir, err = getRootDir("")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ Failed to determine root directory: %v\n", err)
+		os.Exit(1)
+	}
+
+	allRepos, err := getRepoNames(rootDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ Failed to scan repositories: %v\n", err)
+		os.Exit(1)
+	}
+
+	targetRepos := filterRepos(allRepos, specifiedRepos)
+	if len(targetRepos) == 0 {
+		fmt.Fprintln(os.Stderr, "❌ No matching repositories found")
+		os.Exit(1)
+	}
+
+	stashedCount := 0
+	skipCount := 0
+	failCount := 0
+
+	for _, repoName := range targetRepos {
+		repoPath := filepath.Join(rootDir, repoName)
+
+		// Check if there are changes to stash
+		hasChanges, err := hasLocalChanges(repoPath)
+		if err != nil {
+			if verbose {
+				fmt.Printf("[ERROR] Failed to check status for %s: %v\n", repoName, err)
+			}
+			failCount++
+			continue
+		}
+
+		if !hasChanges {
+			if verbose {
+				fmt.Printf("[INFO] No changes to stash in %s\n", repoName)
+			}
+			skipCount++
+			continue
+		}
+
+		if verbose {
+			fmt.Printf("[INFO] Stashing changes in %s\n", repoName)
+		} else {
+			fmt.Printf("\r🔄 Stashing: %s%s", repoName, strings.Repeat(" ", 50))
+		}
+
+		stashCmd := exec.Command("git", "stash", "push", "-m", "franzgit stash")
+		stashCmd.Dir = repoPath
+
+		if err := stashCmd.Run(); err != nil {
+			if verbose {
+				fmt.Printf("[ERROR] Failed to stash in %s: %v\n", repoName, err)
+			} else {
+				fmt.Printf("\r❌ Failed to stash in %s\n", repoName)
+			}
+			failCount++
+		} else {
+			stashedCount++
+		}
+	}
+
+	fmt.Printf("\r%s\r", strings.Repeat(" ", 100))
+	fmt.Printf("✅ Stashed changes in %d repositories", stashedCount)
+	if skipCount > 0 {
+		fmt.Printf(", %d had no changes", skipCount)
+	}
+	if failCount > 0 {
+		fmt.Printf(", %d failed", failCount)
+	}
+	fmt.Println()
+}
+
+func runUnstash(cmd *cobra.Command, args []string) {
+	specifiedRepos := args
+
+	var err error
+	rootDir, err = getRootDir("")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ Failed to determine root directory: %v\n", err)
+		os.Exit(1)
+	}
+
+	allRepos, err := getRepoNames(rootDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ Failed to scan repositories: %v\n", err)
+		os.Exit(1)
+	}
+
+	targetRepos := filterRepos(allRepos, specifiedRepos)
+	if len(targetRepos) == 0 {
+		fmt.Fprintln(os.Stderr, "❌ No matching repositories found")
+		os.Exit(1)
+	}
+
+	unstashedCount := 0
+	skipCount := 0
+	failCount := 0
+
+	for _, repoName := range targetRepos {
+		repoPath := filepath.Join(rootDir, repoName)
+
+		// Check if there's a stash to pop
+		listCmd := exec.Command("git", "stash", "list")
+		listCmd.Dir = repoPath
+		output, err := runCommand(listCmd)
+		if err != nil || output == "" {
+			if verbose {
+				fmt.Printf("[INFO] No stash to pop in %s\n", repoName)
+			}
+			skipCount++
+			continue
+		}
+
+		if verbose {
+			fmt.Printf("[INFO] Popping stash in %s\n", repoName)
+		} else {
+			fmt.Printf("\r🔄 Unstashing: %s%s", repoName, strings.Repeat(" ", 50))
+		}
+
+		popCmd := exec.Command("git", "stash", "pop")
+		popCmd.Dir = repoPath
+
+		if err := popCmd.Run(); err != nil {
+			if verbose {
+				fmt.Printf("[ERROR] Failed to pop stash in %s: %v\n", repoName, err)
+			} else {
+				fmt.Printf("\r❌ Failed to pop stash in %s\n", repoName)
+			}
+			failCount++
+		} else {
+			unstashedCount++
+		}
+	}
+
+	fmt.Printf("\r%s\r", strings.Repeat(" ", 100))
+	fmt.Printf("✅ Popped stash in %d repositories", unstashedCount)
+	if skipCount > 0 {
+		fmt.Printf(", %d had no stash", skipCount)
+	}
+	if failCount > 0 {
+		fmt.Printf(", %d failed", failCount)
+	}
+	fmt.Println()
 }

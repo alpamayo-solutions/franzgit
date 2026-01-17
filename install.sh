@@ -14,7 +14,9 @@ NC='\033[0m' # No Color
 # Configuration
 REPO_URL="https://github.com/alpamayo-solutions/franzgit"
 BINARY_NAME="franzgit"
+FRANCOIS_BINARY_NAME="francois"
 INSTALL_DIR="/usr/local/bin"
+INSTALL_FRANCOIS=""
 
 # Detect OS and architecture
 detect_platform() {
@@ -60,24 +62,36 @@ install_binary() {
     local platform="$1"
     local version="$2"
     local download_url="https://github.com/alpamayo-solutions/franzgit/releases/download/${version}/franzgit-${platform}"
-    
+    local francois_download_url="https://github.com/alpamayo-solutions/franzgit/releases/download/${version}/francois-${platform}"
+
     echo -e "${BLUE}🚀 Installing franzgit ${version} for ${platform}...${NC}"
-    
+
     # Create temporary directory
     local temp_dir=$(mktemp -d)
     cd "$temp_dir"
-    
-    # Download binary
-    echo -e "${YELLOW}📥 Downloading binary...${NC}"
+
+    # Download franzgit binary
+    echo -e "${YELLOW}📥 Downloading franzgit binary...${NC}"
     if command -v curl &> /dev/null; then
         curl -L -o "$BINARY_NAME" "$download_url"
     else
         wget -O "$BINARY_NAME" "$download_url"
     fi
-    
+
     # Make binary executable
     chmod +x "$BINARY_NAME"
-    
+
+    # Download francois if requested
+    if [ "$INSTALL_FRANCOIS" = "yes" ]; then
+        echo -e "${YELLOW}📥 Downloading francois binary...${NC}"
+        if command -v curl &> /dev/null; then
+            curl -L -o "$FRANCOIS_BINARY_NAME" "$francois_download_url"
+        else
+            wget -O "$FRANCOIS_BINARY_NAME" "$francois_download_url"
+        fi
+        chmod +x "$FRANCOIS_BINARY_NAME"
+    fi
+
     # Determine install directory
     local install_path="$INSTALL_DIR"
     if [[ "$OSTYPE" == "darwin"* ]]; then
@@ -88,16 +102,22 @@ install_binary() {
             install_path="/usr/local/bin"
         fi
     fi
-    
-    # Install binary
+
+    # Install binaries
     echo -e "${YELLOW}📦 Installing to $install_path...${NC}"
     if [ ! -w "$install_path" ]; then
         echo -e "${YELLOW}🔐 Need sudo permission to install to $install_path${NC}"
         sudo cp "$BINARY_NAME" "$install_path/"
+        if [ "$INSTALL_FRANCOIS" = "yes" ]; then
+            sudo cp "$FRANCOIS_BINARY_NAME" "$install_path/"
+        fi
     else
         cp "$BINARY_NAME" "$install_path/"
+        if [ "$INSTALL_FRANCOIS" = "yes" ]; then
+            cp "$FRANCOIS_BINARY_NAME" "$install_path/"
+        fi
     fi
-    
+
     # Cleanup
     cd /
     rm -rf "$temp_dir"
@@ -106,28 +126,34 @@ install_binary() {
 # Fallback: build from source
 build_from_source() {
     echo -e "${YELLOW}📦 Building from source...${NC}"
-    
+
     # Create temporary directory
     local temp_dir=$(mktemp -d)
     cd "$temp_dir"
-    
+
     # Clone repository
     echo -e "${YELLOW}📥 Cloning repository...${NC}"
     git clone "$REPO_URL.git" franzgit
     cd franzgit
-    
+
     # Check if Go is installed
     if ! command -v go &> /dev/null; then
         echo -e "${RED}❌ Go is not installed. Please install Go first.${NC}"
         echo "Visit: https://golang.org/doc/install"
         exit 1
     fi
-    
-    # Build
+
+    # Build franzgit
     echo -e "${YELLOW}🔨 Building franzgit...${NC}"
     go mod tidy
     go build -o "$BINARY_NAME" .
-    
+
+    # Build francois if requested
+    if [ "$INSTALL_FRANCOIS" = "yes" ]; then
+        echo -e "${YELLOW}🔨 Building francois...${NC}"
+        go build -o "$FRANCOIS_BINARY_NAME" ./cmd/francois
+    fi
+
     # Determine install directory
     local install_path="$INSTALL_DIR"
     if [[ "$OSTYPE" == "darwin"* ]]; then
@@ -138,34 +164,63 @@ build_from_source() {
             install_path="/usr/local/bin"
         fi
     fi
-    
-    # Install binary
+
+    # Install binaries
     echo -e "${YELLOW}📦 Installing to $install_path...${NC}"
     if [ ! -w "$install_path" ]; then
         echo -e "${YELLOW}🔐 Need sudo permission to install to $install_path${NC}"
         sudo cp "$BINARY_NAME" "$install_path/"
+        if [ "$INSTALL_FRANCOIS" = "yes" ]; then
+            sudo cp "$FRANCOIS_BINARY_NAME" "$install_path/"
+        fi
     else
         cp "$BINARY_NAME" "$install_path/"
+        if [ "$INSTALL_FRANCOIS" = "yes" ]; then
+            cp "$FRANCOIS_BINARY_NAME" "$install_path/"
+        fi
     fi
-    
+
     # Cleanup
     cd /
     rm -rf "$temp_dir"
 }
 
+# Ask about francois installation
+ask_francois() {
+    echo ""
+    echo -e "${BLUE}Would you also like to install francois (agentic workflow tools)?${NC}"
+    echo "francois provides commands for managing Claude Code agent workflows:"
+    echo "  - francois init        # Initialize AGENTS.md/CLAUDE.md files"
+    echo "  - francois worktree    # Create agent worktrees"
+    echo "  - francois merge-agent # Merge and cleanup agent branches"
+    echo ""
+    read -p "Install francois? [y/N] " response
+    case "$response" in
+        [yY][eE][sS]|[yY])
+            INSTALL_FRANCOIS="yes"
+            ;;
+        *)
+            INSTALL_FRANCOIS="no"
+            ;;
+    esac
+}
+
 # Main installation function
 main() {
     echo -e "${BLUE}🚀 Installing franzgit...${NC}"
-    
+
+    # Ask about francois
+    ask_francois
+
     # Detect platform
     local platform
     platform=$(detect_platform)
-    
+
     # Try to get latest version and install binary
     if command -v curl &> /dev/null || command -v wget &> /dev/null; then
         local version
         version=$(get_latest_version)
-        
+
         if [ -n "$version" ]; then
             install_binary "$platform" "$version"
         else
@@ -176,7 +231,7 @@ main() {
         echo -e "${YELLOW}⚠️ No download tool found, building from source...${NC}"
         build_from_source
     fi
-    
+
     # Verify installation
     if command -v franzgit &> /dev/null; then
         echo -e "${GREEN}✅ franzgit installed successfully!${NC}"
@@ -184,7 +239,8 @@ main() {
         echo "Usage:"
         echo "  franzgit status    # Check status of all repositories"
         echo "  franzgit pull      # Pull latest changes"
-        echo "  franzgit update-requirements  # Update requirements.txt files"
+        echo "  franzgit checkout  # Checkout branch across repos"
+        echo "  franzgit stash     # Stash changes across repos"
         echo "  franzgit --help    # Show all options"
         echo ""
         echo "The tool will automatically scan repositories in the current directory"
@@ -192,6 +248,23 @@ main() {
     else
         echo -e "${RED}❌ Installation failed. Please check permissions.${NC}"
         exit 1
+    fi
+
+    # Verify francois installation if requested
+    if [ "$INSTALL_FRANCOIS" = "yes" ]; then
+        if command -v francois &> /dev/null; then
+            echo ""
+            echo -e "${GREEN}✅ francois installed successfully!${NC}"
+            echo ""
+            echo "Usage:"
+            echo "  francois init         # Initialize AGENTS.md/CLAUDE.md files"
+            echo "  francois worktree add # Create agent worktrees"
+            echo "  francois worktree list # List agent worktrees"
+            echo "  francois merge-agent  # Merge and cleanup agent branches"
+            echo "  francois --help       # Show all options"
+        else
+            echo -e "${RED}❌ francois installation failed. Please check permissions.${NC}"
+        fi
     fi
 }
 
