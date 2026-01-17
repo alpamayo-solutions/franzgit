@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"embed"
 	"fmt"
 	"os"
@@ -146,6 +147,47 @@ func runCommand(cmd *exec.Cmd) (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
+// FileStatus represents whether AGENTS.md and CLAUDE.md exist in a directory
+type FileStatus struct {
+	HasAgents bool
+	HasClaude bool
+}
+
+// checkAgentFiles checks if AGENTS.md and CLAUDE.md exist in a directory
+func checkAgentFiles(dirPath string) FileStatus {
+	agentsPath := filepath.Join(dirPath, "AGENTS.md")
+	claudePath := filepath.Join(dirPath, "CLAUDE.md")
+
+	_, agentsErr := os.Stat(agentsPath)
+	_, claudeErr := os.Stat(claudePath)
+
+	return FileStatus{
+		HasAgents: agentsErr == nil,
+		HasClaude: claudeErr == nil,
+	}
+}
+
+// askUserYesNo prompts the user for a yes/no answer
+func askUserYesNo(prompt string) bool {
+	reader := bufio.NewReader(os.Stdin)
+	for {
+		fmt.Printf("%s [y/n]: ", prompt)
+		input, err := reader.ReadString('\n')
+		if err != nil {
+			return false
+		}
+		input = strings.TrimSpace(strings.ToLower(input))
+		switch input {
+		case "y", "yes":
+			return true
+		case "n", "no":
+			return false
+		default:
+			fmt.Println("Please enter 'y' or 'n'")
+		}
+	}
+}
+
 func runInit(cmd *cobra.Command, args []string) {
 	rootDir, err := getRootDir(getArg(args, 0))
 	if err != nil {
@@ -168,35 +210,116 @@ func runInit(cmd *cobra.Command, args []string) {
 		os.Exit(1)
 	}
 
+	// Check existing files at root and in each repo
+	rootStatus := checkAgentFiles(rootDir)
+	repoStatuses := make(map[string]FileStatus)
+	var reposNeedingCreate []string
+	var reposWithExisting []string
+
+	for _, repoName := range repoNames {
+		repoPath := filepath.Join(rootDir, repoName)
+		status := checkAgentFiles(repoPath)
+		repoStatuses[repoName] = status
+
+		if status.HasAgents || status.HasClaude {
+			reposWithExisting = append(reposWithExisting, repoName)
+		} else {
+			reposNeedingCreate = append(reposNeedingCreate, repoName)
+		}
+	}
+
+	// Summarize findings
+	rootHasExisting := rootStatus.HasAgents || rootStatus.HasClaude
+
 	if dryRun {
-		fmt.Println("\n[DRY RUN] Would spawn Claude Code agents to create:")
-		fmt.Printf("  - %s/AGENTS.md (multirepo overview)\n", rootDir)
-		fmt.Printf("  - %s/CLAUDE.md (stub)\n", rootDir)
-		for _, repoName := range repoNames {
-			fmt.Printf("  - %s/%s/AGENTS.md (agent will analyze repo)\n", rootDir, repoName)
-			fmt.Printf("  - %s/%s/CLAUDE.md\n", rootDir, repoName)
+		fmt.Println("\n[DRY RUN] Analysis:")
+		if rootHasExisting {
+			fmt.Printf("  📁 Root: AGENTS.md=%v, CLAUDE.md=%v (existing)\n", rootStatus.HasAgents, rootStatus.HasClaude)
+		} else {
+			fmt.Printf("  📁 Root: Would create AGENTS.md and CLAUDE.md\n")
+		}
+		for _, repoName := range reposNeedingCreate {
+			fmt.Printf("  📁 %s: Would create AGENTS.md and CLAUDE.md\n", repoName)
+		}
+		for _, repoName := range reposWithExisting {
+			status := repoStatuses[repoName]
+			fmt.Printf("  📁 %s: AGENTS.md=%v, CLAUDE.md=%v (existing)\n", repoName, status.HasAgents, status.HasClaude)
 		}
 		return
 	}
 
-	// Create multirepo root files via Claude agent
-	fmt.Println("\n🤖 Spawning Claude agent for multirepo root...")
-	if err := initMultirepoWithAgent(rootDir, repoNames); err != nil {
-		fmt.Fprintf(os.Stderr, "❌ Failed to create multirepo AGENTS.md: %v\n", err)
-	} else {
-		fmt.Println("   ✅ Created AGENTS.md and CLAUDE.md")
+	// Track whether we should review existing files
+	reviewExisting := false
+
+	// Report and ask about existing files
+	if rootHasExisting || len(reposWithExisting) > 0 {
+		fmt.Println("\n📋 Existing files detected:")
+		if rootHasExisting {
+			fmt.Printf("   Root: AGENTS.md=%v, CLAUDE.md=%v\n", rootStatus.HasAgents, rootStatus.HasClaude)
+		}
+		for _, repoName := range reposWithExisting {
+			status := repoStatuses[repoName]
+			fmt.Printf("   %s: AGENTS.md=%v, CLAUDE.md=%v\n", repoName, status.HasAgents, status.HasClaude)
+		}
+		fmt.Println()
+		reviewExisting = askUserYesNo("Would you like to review and update existing files to align with current codebase and best practices?")
 	}
 
-	// Process each subrepo with its own agent
-	for i, repoName := range repoNames {
+	// Process root directory
+	if rootHasExisting {
+		if reviewExisting {
+			fmt.Println("\n🤖 Spawning Claude agent to review multirepo root...")
+			if err := reviewMultirepoWithAgent(rootDir, repoNames); err != nil {
+				fmt.Fprintf(os.Stderr, "❌ Failed to review multirepo AGENTS.md: %v\n", err)
+			} else {
+				fmt.Println("   ✅ Reviewed and updated AGENTS.md and CLAUDE.md")
+			}
+		} else {
+			fmt.Println("\n⏭️  Skipping existing root files")
+		}
+	} else {
+		fmt.Println("\n🤖 Spawning Claude agent for multirepo root...")
+		if err := initMultirepoWithAgent(rootDir, repoNames); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ Failed to create multirepo AGENTS.md: %v\n", err)
+		} else {
+			fmt.Println("   ✅ Created AGENTS.md and CLAUDE.md")
+		}
+	}
+
+	// Process repos that need creation
+	totalCount := len(reposNeedingCreate)
+	if reviewExisting {
+		totalCount += len(reposWithExisting)
+	}
+	currentIndex := 0
+
+	for _, repoName := range reposNeedingCreate {
+		currentIndex++
 		repoPath := filepath.Join(rootDir, repoName)
-		fmt.Printf("\n🤖 [%d/%d] Spawning Claude agent for %s...\n", i+1, len(repoNames), repoName)
+		fmt.Printf("\n🤖 [%d/%d] Spawning Claude agent for %s (create)...\n", currentIndex, totalCount, repoName)
 
 		if err := initSubrepoWithAgent(repoPath, repoName); err != nil {
 			fmt.Fprintf(os.Stderr, "   ⚠️  Error: %v\n", err)
 			continue
 		}
 		fmt.Printf("   ✅ Created AGENTS.md and CLAUDE.md\n")
+	}
+
+	// Process repos with existing files (if user opted to review)
+	if reviewExisting {
+		for _, repoName := range reposWithExisting {
+			currentIndex++
+			repoPath := filepath.Join(rootDir, repoName)
+			fmt.Printf("\n🤖 [%d/%d] Spawning Claude agent for %s (review)...\n", currentIndex, totalCount, repoName)
+
+			if err := reviewSubrepoWithAgent(repoPath, repoName); err != nil {
+				fmt.Fprintf(os.Stderr, "   ⚠️  Error: %v\n", err)
+				continue
+			}
+			fmt.Printf("   ✅ Reviewed and updated AGENTS.md and CLAUDE.md\n")
+		}
+	} else if len(reposWithExisting) > 0 {
+		fmt.Printf("\n⏭️  Skipping %d repos with existing files\n", len(reposWithExisting))
 	}
 
 	fmt.Println("\n✅ Initialization complete!")
@@ -277,6 +400,19 @@ func initMultirepoWithAgent(rootDir string, repoNames []string) error {
 func initSubrepoWithAgent(repoPath, repoName string) error {
 	templates := getAllTemplates()
 	prompt := BuildSubrepoInitPrompt(repoName, templates)
+	return runClaudeAgent(repoPath, prompt)
+}
+
+func reviewMultirepoWithAgent(rootDir string, repoNames []string) error {
+	repoList := strings.Join(repoNames, ", ")
+	guidelines, _ := getTemplate("MULTIREPO_GUIDELINES.md")
+	prompt := BuildMultirepoReviewPrompt(repoList, guidelines)
+	return runClaudeAgent(rootDir, prompt)
+}
+
+func reviewSubrepoWithAgent(repoPath, repoName string) error {
+	templates := getAllTemplates()
+	prompt := BuildSubrepoReviewPrompt(repoName, templates)
 	return runClaudeAgent(repoPath, prompt)
 }
 
